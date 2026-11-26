@@ -76,6 +76,73 @@ static bool toggle_split_phase( const uint32_t cipt, channel_queue_entry_t* entr
 }
 
 /**
+ * @fn bool has_pending_start_of_frame_tasks(void)
+ * @brief Helper to check whether there are pending sof tasks
+ * @return
+ */
+static bool has_pending_start_of_frame_tasks( void ) {
+  for ( uint32_t channel = 0; channel < configuration.channel.count; channel++ ) {
+    // return true if pending
+    if ( configuration.sof[ channel ].pending ) {
+      return true;
+    }
+  }
+  // nothing more pending
+  return false;
+}
+
+/**
+ * @fn int16_t uframe_diff(const uint16_t, const uint16_t)
+ * @brief Helper to calculate uframe diff
+ * @param a
+ * @param b
+ * @return
+ */
+static inline int16_t uframe_diff( const uint16_t a, const uint16_t b ) {
+  int16_t diff = ( int16_t )( ( a - b ) & 0x3FFF );
+  if ( diff & 0x2000 ) {
+    diff |= ( int16_t )0xC000;
+  }
+  return diff;
+}
+
+/**
+ * @fn void process_start_of_frame_schedule(void)
+ * @brief Process start of frame scheduled entries
+ */
+static void process_start_of_frame_schedule( void ) {
+  // read frame
+  const uint16_t now = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0x3FFF;
+  // iterate over channels
+  for ( uint32_t channel = 0; channel < configuration.channel.count; channel++ ) {
+    // get slot
+    start_of_frame_slot_t* slot = &configuration.sof[ channel ];
+    // skip if not pending
+    if ( ! slot->pending ) {
+      continue;
+    }
+    // get delta time
+    const int16_t delta = uframe_diff( now, slot->arm_uframe );
+    // handle target frame not yet reached
+    if ( 0 > delta ) {
+      continue;
+    }
+    // calculate actual target
+    // default case delta equal to 0: we reached exact uframe we wanted
+    // special case delta > 0: one sof was missed, so schedule for next
+    const uint16_t actual_target = ! delta ? slot->target_uframe : ( ( now + 1 ) & 0x3FFF );
+    // write registers
+    mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_SPLIT_CTRL( channel ), slot->split_control );
+    // prepare characteristic
+    slot->characteristic |= HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( actual_target & 1 )
+      | HCD_DWHCI_CHAN_CHARACTER_ENABLE( 1 );
+    mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( channel ), slot->characteristic );
+    // set pending to false
+    slot->pending = false;
+  }
+}
+
+/**
  * @fn void rpc_interrupt_handle(size_t, pid_t, uint64_t, uint64_t)
  * @brief Interrupt handler
  * @param type message type
@@ -101,17 +168,30 @@ void rpc_interrupt_handle(
       EARLY_STARTUP_PRINT( "interrupt is 0\r\n" )
     }
   #endif
+  // handle start of frame
+  if ( interrupt & HCD_DWHCI_CORE_INT_MASK_SOF_INTR ) {
+    // mask interrupt
+    mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, HCD_DWHCI_CORE_INT_MASK_SOF_INTR );
+    // process scheduled stuff
+    process_start_of_frame_schedule();
+    // deactivate sof interrupt
+    if ( ! has_pending_start_of_frame_tasks() ) {
+      dwhci_disable_start_of_frame_interrupt();
+    }
+  }
   uint32_t channel_interrupt = 0;
   uint32_t channel_mask = 1;
-  // mask pending interrupts
+  // handle interrupt itself
   if ( interrupt & HCD_DWHCI_CORE_INT_MASK_HC_INTR ) {
     // read channel interrupts
     channel_interrupt = mmio_read( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT );
-  }
-  // handle interrupt itself
-  if ( interrupt & HCD_DWHCI_CORE_INT_MASK_HC_INTR ) {
+    // mask host controller interrupt
+    mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, HCD_DWHCI_CORE_INT_MASK_HC_INTR );
+    // mask channel interrupts handled now
+    mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT, channel_interrupt );
+    // debug output
     #if defined( DWHCI_ENABLE_DEBUG )
-      EARLY_STARTUP_PRINT( "Handling now channel interrupts ( interruptable sequence )\r\n" )
+      EARLY_STARTUP_PRINT( "Handling now channel interrupts\r\n" )
     #endif
     // iterate over channels
     channel_mask = 1;
@@ -639,6 +719,7 @@ void rpc_interrupt_handle(
       const uint32_t current = entry->current_frame_num & 0x3FFF;
       const uint32_t passed_micro_frames = ( current - start ) & 0x3FFF;
       if ( passed_micro_frames < entry->retry_in_micro_frames ) {
+        /// FIXME: SCHEDULE IN X FRAMES INSTEAD OF DELAYING
         dwhci_wait_for_next_microframe( entry->retry_in_micro_frames - passed_micro_frames );
       }
       // set first and second csplit
@@ -701,12 +782,6 @@ void rpc_interrupt_handle(
     entry->continue_after_interrupt = false;
     // continue with next state
     dwhci_channel_async_continue( entry );
-  }
-  // mask pending interrupts
-  mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, interrupt );
-  // mask channel interrupts
-  if ( interrupt & HCD_DWHCI_CORE_INT_MASK_HC_INTR ) {
-    mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT, channel_interrupt );
   }
   // acquire interrupt again
   #if defined( DWHCI_ENABLE_DEBUG )

@@ -153,6 +153,22 @@ typedef struct channel_queue_entry {
 } channel_queue_entry_t;
 
 /**
+ * @brief start of frame slot representation
+ */
+typedef struct {
+  /** pending flag */
+  bool pending;
+  /** arm uframe */
+  uint16_t arm_uframe;
+  /** target uframe */
+  uint16_t target_uframe;
+  /** characteristic to write */
+  uint32_t characteristic;
+  /** split control */
+  uint32_t split_control;
+} start_of_frame_slot_t;
+
+/**
  * @brief Configuration object
  */
 typedef struct {
@@ -167,12 +183,15 @@ typedef struct {
   } channel;
   /** queue entry list */
   channel_queue_entry_t* list;
+  /** start of frame slots */
+  start_of_frame_slot_t* sof;
 } dwhci_configuration_t;
 
 extern int fd_iomem;
 extern void* databuffer;
 extern dwhci_configuration_t configuration;
 
+void dwhci_schedule_at_start_of_frame( uint32_t, uint16_t, uint16_t, uint32_t, uint32_t );
 response_t dwhci_prepare_channel( uint32_t, uint32_t, uint8_t, uint32_t, dwhci_channel_state_t, const libusb_pipe_address_t*, bool, channel_queue_entry_t* );
 response_t dwhci_allocate_channel( uint8_t* );
 response_t dwhci_free_channel( uint8_t );
@@ -205,6 +224,8 @@ response_t dwhci_cancel_by_device( uint32_t );
 response_t dwhci_power_on( void );
 response_t dwhci_core_flush_tx_fifo( uint32_t );
 response_t dwhci_core_flush_rx_fifo( void );
+void dwhci_enable_start_of_frame_interrupt( void );
+void dwhci_disable_start_of_frame_interrupt( void );
 response_t dwhci_init( void );
 
 #endif

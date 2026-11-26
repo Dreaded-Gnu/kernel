@@ -53,6 +53,36 @@ int fd_iomem = -1;
 dwhci_configuration_t configuration;
 
 /**
+ * @fn void dwhci_schedule_at_start_of_frame(uint32_t, uint16_t, uint16_t, uint32_t, uint32_t)
+ * @brief Function to schedule start of a frame
+ * @param channel
+ * @param arm_uframe
+ * @param target_uframe
+ * @param characteristic
+ * @param split_control
+ */
+void dwhci_schedule_at_start_of_frame(
+  const uint32_t channel,
+  const uint16_t arm_uframe,
+  const uint16_t target_uframe,
+  const uint32_t characteristic,
+  const uint32_t split_control
+) {
+  // get slot
+  start_of_frame_slot_t* slot = &configuration.sof[ channel ];
+  // populate information
+  slot->arm_uframe = arm_uframe;
+  slot->target_uframe = target_uframe;
+  slot->characteristic = characteristic & ~(
+    HCD_DWHCI_CHAN_CHARACTER_ENABLE( 1 )
+    | HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( 1 ));
+  slot->split_control = split_control;
+  slot->pending = true;
+  // enable start of frame interrupt
+  dwhci_enable_start_of_frame_interrupt();
+}
+
+/**
  * @fn response_t dwhci_prepare_channel(uint32_t, uint32_t, uint8_t, uint32_t, dwhci_channel_state_t, const libusb_pipe_address_t*, bool, channel_queue_entry_t*)
  * @brief Prepare channel for transfer
  * @param parent_device_number parent device number
@@ -593,6 +623,7 @@ response_t dwhci_channel_send_async_start_channel( channel_queue_entry_t* entry 
     const uint32_t delay_frames = 8 - uframe;
     // handle delay frames set
     if ( 2 >= delay_frames ) {
+      /// FIXME: SCHEDULE IN X FRAMES INSTEAD OF DELAYING
       dwhci_wait_for_next_microframe( delay_frames );
     }
   }
@@ -2117,6 +2148,27 @@ response_t dwhci_core_flush_rx_fifo( void ) {
 }
 
 /**
+ * @fn void dwhci_enable_start_of_frame_interrupt(void)
+ * @brief Enable start of frame interrupt
+ */
+void dwhci_enable_start_of_frame_interrupt( void ) {
+  // clear possible old start of frame
+  mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, HCD_DWHCI_CORE_INT_MASK_SOF_INTR );
+  // enable start of frame interrupt
+  mmio_write( PERIPHERAL_DWHCI_CORE_INT_MASK, mmio_read( PERIPHERAL_DWHCI_CORE_INT_MASK ) | (
+    HCD_DWHCI_CORE_INT_MASK_SOF_INTR ) );
+}
+
+/**
+ * @fn void dwhci_disable_start_of_frame_interrupt(void)
+ * @brief Disable start of frame interrupt
+ */
+void dwhci_disable_start_of_frame_interrupt( void ) {
+  mmio_write( PERIPHERAL_DWHCI_CORE_INT_MASK, mmio_read( PERIPHERAL_DWHCI_CORE_INT_MASK ) &
+    ~HCD_DWHCI_CORE_INT_MASK_SOF_INTR );
+}
+
+/**
  * @fn response_t dwhci_init(void)
  * @brief Init dwhci otg
  * @return
@@ -2358,6 +2410,17 @@ response_t dwhci_init( void ) {
   // put channels into known states
   // extract channel count
   configuration.channel.count = HCD_DWHCI_CORE_HW_CFG2_NUM_HOST_CHANNELS( hw_cfg2 );
+  // allocate sof
+  configuration.sof = calloc( configuration.channel.count, sizeof( start_of_frame_slot_t ) );
+  if ( ! configuration.sof ) {
+    // debug output
+    #if defined( DWHCI_ENABLE_DEBUG )
+      EARLY_STARTUP_PRINT( "Start of frame array allocation failed\r\n" )
+    #endif
+    // return error
+    return HCD_RESPONSE_ERROR_MEMORY;
+  }
+  memset( configuration.sof, 0, configuration.channel.count * sizeof( start_of_frame_slot_t ) );
   // debug output
   #if defined( DWHCI_ENABLE_DEBUG )
     EARLY_STARTUP_PRINT( "configuration.channel.count = %"PRIu32"\r\n", configuration.channel.count )
@@ -2418,16 +2481,8 @@ response_t dwhci_init( void ) {
   #endif
   // enable host interrupts
   mmio_write( PERIPHERAL_DWHCI_CORE_INT_MASK, 0 );
-  mmio_write( PERIPHERAL_DWHCI_CORE_INT_MASK, mmio_read( PERIPHERAL_DWHCI_CORE_INT_MASK ) | ( HCD_DWHCI_CORE_INT_MASK_HC_INTR/*
-    | HCD_DWHCI_CORE_INT_MASK_PORT_INTR
-    | HCD_DWHCI_CORE_INT_MASK_DISCONNECT
-    | HCD_DWHCI_CORE_INT_MASK_USB_SUSPEND
-    | HCD_DHWCI_CORE_INT_MASK_OTG_INTR
-    | HCD_DWHCI_CORE_INT_MASK_SOF_INTR
-    | HCD_DWHCI_CORE_INT_MASK_RX_STS_Q_LVL
-    | HCD_DWHCI_CORE_INT_MASK_CON_ID_STS_CHNG
-    | HCD_DWHCI_CORE_INT_MASK_SESS_REQ_INTR
-    | HCD_DWHCI_CORE_INT_MASK_WKUP_INTR*/ ) );
+  mmio_write( PERIPHERAL_DWHCI_CORE_INT_MASK, mmio_read( PERIPHERAL_DWHCI_CORE_INT_MASK ) | (
+    HCD_DWHCI_CORE_INT_MASK_HC_INTR ) );
 
   #if defined( DWHCI_ENABLE_DEBUG )
     EARLY_STARTUP_PRINT( "Power on root port\r\n" )
