@@ -547,6 +547,25 @@ response_t dwhci_channel_prepare_dma( channel_queue_entry_t* entry ) {
 }
 
 /**
+ * @fn void wait_for_next_microframe( void )
+ * @brief Helper to wait for next microframe
+ * @param micro_frames_to_wait
+ */
+void dwhci_wait_for_next_microframe( uint32_t micro_frames_to_wait ) {
+  if ( 0 == micro_frames_to_wait ) {
+    return;
+  }
+  uint32_t start_frame = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0x3FFF;
+  uint32_t current_frame;
+  uint32_t elapsed_micro_frames;
+  do {
+    current_frame = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0x3FFF;
+    elapsed_micro_frames = ( current_frame - start_frame ) & 0x3FFF;
+    __asm__ __volatile__ ( "nop" ::: "memory" );
+  } while ( elapsed_micro_frames < micro_frames_to_wait );
+}
+
+/**
  * @fn response_t dwhci_channel_send_async_start_channel(channel_queue_entry_t*)
  * @brief Function to start prepared channel
  * @param entry
@@ -558,16 +577,35 @@ response_t dwhci_channel_send_async_start_channel( channel_queue_entry_t* entry 
     EARLY_STARTUP_PRINT( "Starting async channel\r\n" )
     EARLY_STARTUP_PRINT( "channel = %"PRIu8"\r\n", entry->channel )
   #endif
-  mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ), mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ) ) | (
-    HCD_CHANNEL_INTERRUPT_TRANSFER_COMPLETE
+  // default interrupt mask => complete, halt and error
+  uint32_t interrupt_mask = HCD_CHANNEL_INTERRUPT_TRANSFER_COMPLETE
     | HCD_CHANNEL_INTERRUPT_HALT
-    | HCD_CHANNEL_INTERRUPT_ERROR_MASK
-    | HCD_CHANNEL_INTERRUPT_ACKNOWLEDGEMENT
-    | HCD_CHANNEL_INTERRUPT_NEGATIVE_ACKNOWLEDGEMENT
-    | HCD_CHANNEL_INTERRUPT_NOT_YET
-  ) );
+    | HCD_CHANNEL_INTERRUPT_ERROR_MASK;
+  // handle split transactions
+  if ( entry->split_phase != DWHCI_SPLIT_PHASE_NONE ) {
+    // for split transactions add additionally ack, nack and nyet
+    interrupt_mask |= HCD_CHANNEL_INTERRUPT_ACKNOWLEDGEMENT
+      | HCD_CHANNEL_INTERRUPT_NEGATIVE_ACKNOWLEDGEMENT
+      | HCD_CHANNEL_INTERRUPT_NOT_YET;
+    const uint32_t frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
+    const uint32_t uframe = frame_num & 0x7;
+    // calculate delay
+    const uint32_t delay_frames = 8 - uframe;
+    // handle delay frames set
+    if ( 2 >= delay_frames ) {
+      dwhci_wait_for_next_microframe( delay_frames );
+    }
+  }
+  // write int mask
+  mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ), interrupt_mask );
+  // enable channel interrupt
   mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT_MASK, mmio_read( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT_MASK ) | 1U << entry->channel );
+  // save start frame number
   entry->start_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
+  // reset a bunch of variables
+  entry->previous_current_frame_num = entry->first_csplit_frame_num =
+    entry->second_csplit_frame_num = entry->current_frame_num = 0;
+  // enable channel
   mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( entry->channel ), (
     ( mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( entry->channel ) ) & ~HCD_DWHCI_CHAN_CHARACTER_DISABLE( 1 ) ) |
       HCD_DWHCI_CHAN_CHARACTER_ENABLE( 1 )
@@ -1489,8 +1527,8 @@ response_t dwhci_channel_poll_async_done( channel_queue_entry_t* entry ) {
     const uint64_t passed_milliseconds = ( difference * 1000ULL ) / entry->timer_frequency;
     // debug output
     #if defined( DWHCI_ENABLE_DEBUG )
-      EARLY_STARTUP_PRINT( "passed_milliseconds = %zu\r\n", passed_milliseconds )
-      EARLY_STARTUP_PRINT( "difference = %zu\r\n", difference )
+      EARLY_STARTUP_PRINT( "passed_milliseconds = %"PRIu64"\r\n", passed_milliseconds )
+      EARLY_STARTUP_PRINT( "difference = %"PRIu64"\r\n", difference )
     #endif
     // handle not enough time in between => wait
     if ( passed_milliseconds < entry->interval ) {
@@ -1513,7 +1551,7 @@ response_t dwhci_channel_poll_async_done( channel_queue_entry_t* entry ) {
   }
   #if defined( DWHCI_ENABLE_DEBUG )
     EARLY_STARTUP_PRINT( "entry->status = %d\r\n", entry->status )
-    EARLY_STARTUP_PRINT( "wait_time = %zu\r\n", wait_time )
+    EARLY_STARTUP_PRINT( "wait_time = %"PRIu64"\r\n", wait_time )
   #endif
   // handle wait
   if ( wait_time > 0 ) {
@@ -1530,7 +1568,7 @@ response_t dwhci_channel_poll_async_done( channel_queue_entry_t* entry ) {
     }
     // debug output
     #if defined( DWHCI_ENABLE_DEBUG )
-      EARLY_STARTUP_PRINT( "timer id = %zu\r\n", entry->poll_timer_id )
+      EARLY_STARTUP_PRINT( "timer id = %"PRIu64"\r\n", entry->poll_timer_id )
     #endif
   }
   // continue with next

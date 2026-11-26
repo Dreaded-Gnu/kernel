@@ -76,29 +76,6 @@ static bool toggle_split_phase( const uint32_t cipt, channel_queue_entry_t* entr
 }
 
 /**
- * @fn void wait_for_next_microframe( void )
- * @brief Helper to wait for next microframe
- * @param micro_frames_to_wait
- */
-static void wait_for_next_microframe( uint32_t micro_frames_to_wait ) {
-  if ( 0 == micro_frames_to_wait ) {
-    return;
-  }
-  uint32_t start_frame = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0xFFFF;
-  uint32_t current_frame;
-  uint32_t elapsed_micro_frames;
-  do {
-    current_frame = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0xFFFF;
-    if ( current_frame >= start_frame ) {
-      elapsed_micro_frames = current_frame - start_frame;
-    } else {
-      elapsed_micro_frames = ( ( uint16_t )-1 - start_frame ) + current_frame;
-    }
-    __asm__ __volatile__ ( "nop" ::: "memory" );
-  } while ( elapsed_micro_frames < micro_frames_to_wait );
-}
-
-/**
  * @fn void rpc_interrupt_handle(size_t, pid_t, uint64_t, uint64_t)
  * @brief Interrupt handler
  * @param type message type
@@ -124,32 +101,13 @@ void rpc_interrupt_handle(
       EARLY_STARTUP_PRINT( "interrupt is 0\r\n" )
     }
   #endif
-  // mask pending interrupts
-  mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, interrupt );
   uint32_t channel_interrupt = 0;
   uint32_t channel_mask = 1;
+  // mask pending interrupts
   if ( interrupt & HCD_DWHCI_CORE_INT_MASK_HC_INTR ) {
     // read channel interrupts
     channel_interrupt = mmio_read( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT );
-    #if defined( DWHCI_ENABLE_DEBUG )
-      EARLY_STARTUP_PRINT( "channel_interrupt = %#"PRIx32"\r\n", channel_interrupt )
-    #endif
-    // mask channel interrupts
-    mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT, channel_interrupt );
-    // iterate over channels
-    for ( uint32_t channel = 0; channel < configuration.channel.count; channel++, channel_mask <<= 1 ) {
-      // handle channel interrupt
-      if ( channel_interrupt & channel_mask ) {
-        // reset channel interrupts
-        mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( channel ), 0 );
-      }
-    }
   }
-  // acquire interrupt again
-  #if defined( DWHCI_ENABLE_DEBUG )
-    EARLY_STARTUP_PRINT( "Acquiring interrupt again\r\n" )
-  #endif
-  _syscall_interrupt_acquire( ARM_IRQ_USB );
   // handle interrupt itself
   if ( interrupt & HCD_DWHCI_CORE_INT_MASK_HC_INTR ) {
     #if defined( DWHCI_ENABLE_DEBUG )
@@ -183,7 +141,7 @@ void rpc_interrupt_handle(
 
       bool error = false;
       #if defined( DWHCI_ENABLE_DEBUG )
-        libusb_transfer_error_t previous = entry->previous_transfer_status;
+        [[maybe_unused]] libusb_transfer_error_t previous = entry->previous_transfer_status;
       #endif
 
       #if defined( DWHCI_ENABLE_DEBUG )
@@ -337,15 +295,6 @@ void rpc_interrupt_handle(
           entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_SPLIT;
           continue;
         }
-        // write int mask again
-        mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( channel ),
-          HCD_CHANNEL_INTERRUPT_TRANSFER_COMPLETE
-          | HCD_CHANNEL_INTERRUPT_HALT
-          | HCD_CHANNEL_INTERRUPT_ERROR_MASK
-          | HCD_CHANNEL_INTERRUPT_ACKNOWLEDGEMENT
-          | HCD_CHANNEL_INTERRUPT_NEGATIVE_ACKNOWLEDGEMENT
-          | HCD_CHANNEL_INTERRUPT_NOT_YET
-        );
         // write transfer size
         entry->previous_current_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
         // read character and enable it again
@@ -380,66 +329,23 @@ void rpc_interrupt_handle(
         if ( passed_milliseconds < entry->poll_timeout ) {
           // reset error
           entry->error = 0;
-          // read out split ctrl, set complete split and write it back
-          uint32_t split_control = mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_SPLIT_CTRL( channel ) );
-          split_control |= HCD_DWHCI_CHAN_SPLIT_CONTROL_COMPLETE_SPLIT( 1 );
-          mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_SPLIT_CTRL( channel ), split_control );
-          // write int mask again
-          mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( channel ),
-            HCD_CHANNEL_INTERRUPT_TRANSFER_COMPLETE
-            | HCD_CHANNEL_INTERRUPT_HALT
-            | HCD_CHANNEL_INTERRUPT_ERROR_MASK
-            | HCD_CHANNEL_INTERRUPT_ACKNOWLEDGEMENT
-            | HCD_CHANNEL_INTERRUPT_NEGATIVE_ACKNOWLEDGEMENT
-            | HCD_CHANNEL_INTERRUPT_NOT_YET
-          );
-          // calculate target frame
-          const uint32_t frame_number = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
-          const uint32_t current_frame = ( frame_number >> 3 ) & 0x7FF;
-          const uint32_t current_uframe = frame_number & 0x7;
-          const uint32_t current_linear_uframe = current_frame * 8 + current_uframe;
-          const uint32_t target_linear_uframe = current_linear_uframe + 1;
-          const uint32_t target_frame = ( target_linear_uframe / 8 ) & 0x7FF;
-          // read out host chan character, ensure that disable bit is not set, set enable
-          uint32_t characteristic = mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( channel ) );
-          characteristic &= ~HCD_DWHCI_CHAN_CHARACTER_DISABLE( 1 );
-          characteristic &= ~HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( 1 );
-          characteristic |= HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( target_frame & 1 );
-          characteristic |= HCD_DWHCI_CHAN_CHARACTER_ENABLE( 1 );
-          entry->current_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
-          // write back character
-          mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( channel ), characteristic );
-          // debug output
-          #if defined( DWHCI_ENABLE_DEBUG )
-            EARLY_STARTUP_PRINT(
-              "SSPLIT: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
-              entry->start_frame_num,
-              (entry->start_frame_num >> 3) & 0x7FF,
-              entry->start_frame_num & 0x7
-            )
-            EARLY_STARTUP_PRINT(
-              "RPC ENTRY: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
-              frame_num_entry,
-              (frame_num_entry >> 3) & 0x7FF,
-              frame_num_entry & 0x7
-            )
-            EARLY_STARTUP_PRINT(
-              "CSPLIT: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
-              entry->current_frame_num,
-              (entry->current_frame_num >> 3) & 0x7FF,
-              entry->current_frame_num & 0x7
-            )
-            // print interrupt
-            EARLY_STARTUP_PRINT( "cipt = %#"PRIx32"\r\n", cipt )
-            EARLY_STARTUP_PRINT( "split_control = %#"PRIx32"\r\n", split_control )
-            EARLY_STARTUP_PRINT( "transfer_data = %#"PRIx32"\r\n", transfer_data )
-            EARLY_STARTUP_PRINT( "characteristic = %#"PRIx32"\r\n", characteristic )
-            EARLY_STARTUP_PRINT( "entry->channel = %"PRIu32"\r\n", channel )
-          #endif
+          // retry in 2 uframe
+          entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_INTERRUPT_SSPLIT_CSPLIT;
+          // handle csplit already set
+          if ( entry->previous_current_frame_num ) {
+            // retry in 1 uframe
+            entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_INTERRUPT_RETRY_SPLIT;
+          }
           // skip rest
           continue;
         }
-        #if defined( DWHCI_ENABLE_DEBUG )
+        //#if defined( DWHCI_ENABLE_DEBUG )
+          EARLY_STARTUP_PRINT(
+            "RPC ENTRY: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
+            frame_num_entry,
+            (frame_num_entry >> 3) & 0x7FF,
+            frame_num_entry & 0x7
+          )
           EARLY_STARTUP_PRINT(
             "SSPLIT: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
             entry->start_frame_num,
@@ -447,10 +353,28 @@ void rpc_interrupt_handle(
             entry->start_frame_num & 0x7
           )
           EARLY_STARTUP_PRINT(
-            "RPC ENTRY: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
-            frame_num_entry,
-            (frame_num_entry >> 3) & 0x7FF,
-            frame_num_entry & 0x7
+            "FIRST CSPLIT ENTRY: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
+            entry->first_csplit_entry_frame_num,
+            (entry->first_csplit_entry_frame_num >> 3) & 0x7FF,
+            entry->first_csplit_entry_frame_num & 0x7
+          )
+          EARLY_STARTUP_PRINT(
+            "FIRST CSPLIT: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
+            entry->first_csplit_frame_num,
+            (entry->first_csplit_frame_num >> 3) & 0x7FF,
+            entry->first_csplit_frame_num & 0x7
+          )
+          EARLY_STARTUP_PRINT(
+            "SECOND CSPLIT ENTRY: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
+            entry->second_csplit_entry_frame_num,
+            (entry->second_csplit_entry_frame_num >> 3) & 0x7FF,
+            entry->second_csplit_entry_frame_num & 0x7
+          )
+          EARLY_STARTUP_PRINT(
+            "SECOND CSPLIT: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
+            entry->second_csplit_frame_num,
+            (entry->second_csplit_frame_num >> 3) & 0x7FF,
+            entry->second_csplit_frame_num & 0x7
           )
           EARLY_STARTUP_PRINT(
             "CSPLIT: HFNUM = %#"PRIx32" frame=%"PRIu32" uframe=%"PRIu32"\r\n",
@@ -463,7 +387,7 @@ void rpc_interrupt_handle(
           EARLY_STARTUP_PRINT( "entry->channel = %"PRIu32"\r\n", channel )
           EARLY_STARTUP_PRINT( "Timeout reached, cancelling current poll: %"PRIu64" >= %"PRIu64"\r\n",
             passed_milliseconds, entry->poll_timeout)
-        #endif
+        //#endif
         // continue with poll cancel
         entry->status = DWHCI_QUEUE_POLL_STATUS_CANCEL;
       }
@@ -705,17 +629,23 @@ void rpc_interrupt_handle(
     }
     // handle retry in micro frames
     if ( entry->retry_in_micro_frames != DWHCI_MICRO_FRAME_RETRY_INVALID ) {
-      // handle possible wait for next microframe
+      // handle possible wait for next uframe
       entry->current_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
       // calculate passed frames
-      uint32_t start = entry->start_frame_num & 0xFFFF;
+      uint32_t start = entry->start_frame_num & 0x3FFF;
       if ( entry->previous_current_frame_num != 0 ) {
-        start = entry->previous_current_frame_num & 0xFFFF;
+        start = entry->previous_current_frame_num & 0x3FFF;
       }
-      const uint32_t current = entry->current_frame_num & 0xFFFF;
-      const uint32_t passed_frames = current >= start ? current - start : ( ( uint16_t )-1 - start ) + current;
-      if ( passed_frames < entry->retry_in_micro_frames ) {
-        wait_for_next_microframe( entry->retry_in_micro_frames - passed_frames );
+      const uint32_t current = entry->current_frame_num & 0x3FFF;
+      const uint32_t passed_micro_frames = ( current - start ) & 0x3FFF;
+      if ( passed_micro_frames < entry->retry_in_micro_frames ) {
+        dwhci_wait_for_next_microframe( entry->retry_in_micro_frames - passed_micro_frames );
+      }
+      // set first and second csplit
+      if ( ! entry->first_csplit_frame_num ) {
+        entry->first_csplit_frame_num = entry->first_csplit_entry_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
+      } else if ( ! entry->second_csplit_frame_num ) {
+        entry->second_csplit_frame_num = entry->second_csplit_entry_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
       }
       if ( DWHCI_SPLIT_PHASE_CSPLIT == entry->split_phase ) {
         // read out split ctrl, set complete split and write it back
@@ -723,22 +653,20 @@ void rpc_interrupt_handle(
         split_control |= HCD_DWHCI_CHAN_SPLIT_CONTROL_COMPLETE_SPLIT( 1 );
         mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_SPLIT_CTRL( channel ), split_control );
       }
-      // write int mask again
-      mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( channel ),
-        HCD_CHANNEL_INTERRUPT_TRANSFER_COMPLETE
-        | HCD_CHANNEL_INTERRUPT_HALT
-        | HCD_CHANNEL_INTERRUPT_ERROR_MASK
-        | HCD_CHANNEL_INTERRUPT_ACKNOWLEDGEMENT
-        | HCD_CHANNEL_INTERRUPT_NEGATIVE_ACKNOWLEDGEMENT
-        | HCD_CHANNEL_INTERRUPT_NOT_YET
-      );
       // write transfer size
       entry->previous_current_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
       // read character and enable it again
       uint32_t characteristic = mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( channel ) );
       characteristic &= ~HCD_DWHCI_CHAN_CHARACTER_DISABLE( 1 );
       characteristic |= HCD_DWHCI_CHAN_CHARACTER_ENABLE( 1 );
+      if ( DWHCI_QUEUE_POLL_STATUS_DATA == entry->status ) {
+        const uint32_t frame_number = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0x3FFF;
+        characteristic &= ~HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( 1 );
+        characteristic |= HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( frame_number & 1 );
+      }
       mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( channel ), characteristic );
+      // reset wait time
+      entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_INVALID;
       // debug output
       #if defined( DWHCI_ENABLE_DEBUG )
         EARLY_STARTUP_PRINT(
@@ -766,8 +694,6 @@ void rpc_interrupt_handle(
           entry->previous_current_frame_num & 0x7
         )
       #endif
-      // reset wait time
-      entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_INVALID;
       // skip rest
       continue;
     }
@@ -776,9 +702,15 @@ void rpc_interrupt_handle(
     // continue with next state
     dwhci_channel_async_continue( entry );
   }
-  // fire handle done
+  // mask pending interrupts
+  mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, interrupt );
+  // mask channel interrupts
+  if ( interrupt & HCD_DWHCI_CORE_INT_MASK_HC_INTR ) {
+    mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT, channel_interrupt );
+  }
+  // acquire interrupt again
   #if defined( DWHCI_ENABLE_DEBUG )
-    EARLY_STARTUP_PRINT( "Mark interrupts as handled\r\n" )
+    EARLY_STARTUP_PRINT( "Acquiring interrupt again\r\n" )
   #endif
-  _syscall_interrupt_handled();
+  _syscall_interrupt_acquire( ARM_IRQ_USB );
 }

@@ -118,10 +118,10 @@ static void timer_clear( [[maybe_unused]] void* context ) {
   // set new interval
   timer_set_interval( timer_get_interval() );
   timer_control( 1 );
+  // handle vruntime update
+  timer_handle_vruntime();
   // handle timers
   timer_handle_callback();
-  // handle vruntime update with pass of context
-  timer_handle_vruntime();
   // update previous timer
   previous_timer_tick = timer_get_current_tick_value();
 }
@@ -148,7 +148,7 @@ void timer_platform_init( void ) {
   timer_set_interval( timer_get_interval() );
   // setup routing
   timer_routing();
-  // kick start the timer
+  // kickstart the timer
   timer_control( 1 );
   // update previous timer
   previous_timer_tick = timer_get_current_tick_value();

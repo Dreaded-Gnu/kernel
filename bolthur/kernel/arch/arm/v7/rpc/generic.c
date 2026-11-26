@@ -197,7 +197,7 @@ bool rpc_generic_prepare_invoke( rpc_backup_t* backup ) {
     #if defined( PRINT_RPC )
       DEBUG_OUTPUT( "everything already prepared!\r\n" )
     #endif
-    // set to active since it might got deactivated
+    // set to active since it might get deactivated
     backup->active = true;
     // set current active
     backup->thread->current_active_backup = backup;
@@ -259,23 +259,6 @@ bool rpc_generic_prepare_invoke( rpc_backup_t* backup ) {
           t->id, backup->thread->id,
           t == backup->thread )
       }
-    #endif
-    // return success
-    return true;
-  }
-  // skip enqueue in case an interrupt is handled
-  if (
-    backup->thread->handling_interrupt
-    || (
-      backup->thread->current_active_backup
-      && backup->thread->current_active_backup->is_interrupt
-      && ! backup->is_interrupt
-    )
-  ) {
-    // debug output
-    #if defined( PRINT_RPC )
-      DEBUG_OUTPUT( "backup->thread->handling_interrupt = %d for %d / %d\r\n",
-        backup->thread->handling_interrupt, backup->thread->process->id, backup->thread->id )
     #endif
     // return success
     return true;
@@ -393,11 +376,6 @@ bool rpc_generic_prepare_invoke( rpc_backup_t* backup ) {
   // pass origin data id => 64 bit
   cpu->reg.r4 = ( uint32_t )backup->origin_data_id;
   cpu->reg.r5 = ( uint32_t )( ( backup->origin_data_id >> 32 ) & 0xFFFFFFFF );
-  // handle interrupt by masking irq, fiq and async aborts to ensure that
-  // handler doesn't get interrupted
-  if ( backup->is_interrupt ) {
-    cpu->reg.spsr |= CPSR_IRQ_INHIBIT | CPSR_FIQ_INHIBIT | CPSR_ASYNC_ABORT_INHIBIT;
-  }
   // set correct state ( set directly to active if it's the current thread
   // and state is rpc queued )
   if (

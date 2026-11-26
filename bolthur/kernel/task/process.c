@@ -972,14 +972,15 @@ int task_process_replace(
 }
 
 /**
- * @fn void task_unblock_threads(task_process_t*, task_thread_state_t, task_state_data_t)
+ * @fn pid_t task_unblock_threads(task_process_t*, task_thread_state_t, task_state_data_t)
  * @brief Helper to unblock threads of process by thread state and data
  *
  * @param proc
  * @param necessary_thread_state
  * @param necessary_thread_data
+ * @returns id of unblocked process
  */
-void task_unblock_threads(
+pid_t task_unblock_threads(
   const task_process_t* proc,
   const task_thread_state_t necessary_thread_state,
   const task_state_data_t necessary_thread_data
@@ -996,5 +997,9 @@ void task_unblock_threads(
     }
     // try to unblock
     task_thread_unblock( to_unblock, necessary_thread_state, necessary_thread_data );
+    // return process id
+    return to_unblock->process->id;
   }
+  // fallback return
+  return 0;
 }

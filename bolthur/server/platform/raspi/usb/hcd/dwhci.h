@@ -28,6 +28,8 @@
 //#define DWHCI_ENABLE_DEBUG 1
 
 #define DWHCI_MICRO_FRAME_RETRY_INVALID 0U
+#define DWHCI_MICRO_FRAME_INTERRUPT_SSPLIT_CSPLIT 2U
+#define DWHCI_MICRO_FRAME_INTERRUPT_RETRY_SPLIT 1U
 #define DWHCI_MICRO_FRAME_RETRY_SPLIT 4U
 
 typedef enum {
@@ -130,6 +132,14 @@ typedef struct channel_queue_entry {
   uint32_t start_frame_num;
   /** previous csplit frame number */
   uint32_t previous_current_frame_num;
+  /** first csplit frame number */
+  uint32_t first_csplit_frame_num;
+  /** first csplit entry frame number */
+  uint32_t first_csplit_entry_frame_num;
+  /** second csplit frame number */
+  uint32_t second_csplit_frame_num;
+  /** second csplit entry frame number */
+  uint32_t second_csplit_entry_frame_num;
   /** csplit frame number */
   uint32_t current_frame_num;
   /** retry current state in n micro frames */
@@ -173,6 +183,7 @@ response_t dwhci_queue_get_active_by_channel( uint8_t, channel_queue_entry_t** )
 response_t dwhci_enable_channel_interrupt( uint8_t );
 response_t dwhci_disable_channel_interrupt( uint8_t );
 response_t dwhci_channel_prepare_dma( channel_queue_entry_t* );
+void dwhci_wait_for_next_microframe( uint32_t );
 response_t dwhci_channel_send_async_start_channel( channel_queue_entry_t* );
 response_t dwhci_channel_send_async_stop_channel( channel_queue_entry_t*, bool );
 response_t dwhci_channel_send_async_setup( channel_queue_entry_t* );

@@ -186,15 +186,11 @@ void init_stage1( void ) {
 
     // handle fork
     if ( 0 == inner_forked_process ) {
-      // enable rpc
-      _syscall_rpc_set_ready( true );
       // wait for vfs to be ready
       #if defined( BOOT_ENABLE_OUTPUT )
         EARLY_STARTUP_PRINT( "waiting for vfs and dev!\r\n" )
       #endif
-      vfs_wait_for_path( ":/vfs", false );
-      // disable rpc again
-      _syscall_rpc_set_ready( false );
+      _syscall_rpc_wait_for_ready( VFS_DAEMON_ID );
 
       // start /dev/idle
       #if defined( BOOT_ENABLE_OUTPUT )

@@ -208,7 +208,7 @@ bool timer_unregister_callback( const uint64_t id ) {
 void timer_handle_vruntime( void ) {
   // get possible next thread
   auto const thread = task_queue_peek();
-  // handle no thread
+  // handle no thread or no current thread
   if ( ! thread || ! task_thread_current_thread ) {
     // increase vruntime
     timer_increase_vruntime( task_thread_current_thread );
@@ -315,6 +315,13 @@ void timer_handle_callback( void ) {
         #endif
         current = current->next;
         continue;
+      }
+      // set try to switch to if not set or weight is smaller
+      if (
+        ! task_thread_try_switch_to
+        || task_thread_try_switch_to->weight < entry->thread->weight
+      ) {
+        task_thread_try_switch_to = entry->thread;
       }
     }
     // cache current and set to next

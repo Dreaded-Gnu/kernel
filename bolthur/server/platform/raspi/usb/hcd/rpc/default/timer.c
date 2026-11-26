@@ -53,7 +53,7 @@ void rpc_default_timer(
   if ( ! entry ) {
     // debug output
     #if defined( DWHCI_ENABLE_DEBUG )
-      EARLY_STARTUP_PRINT( "No timer found for %zu\r\n", response_info )
+      EARLY_STARTUP_PRINT( "No timer found for %"PRIu64"\r\n", response_info )
     #endif
     return;
   }

@@ -377,6 +377,8 @@ static void unmap_temporary( uintptr_t addr, const size_t size ) {
   #if defined( PRINT_MM_VIRT )
     DEBUG_OUTPUT( "end = %#"PRIxPTR"\r\n", end )
   #endif
+  /// FIXME: INVALIDATE ONLY MAPPED AREA
+  cache_invalidate_save();
   // loop and unmap
   while ( addr < end ) {
     const uint32_t table_idx = LD_VIRTUAL_TABLE_INDEX( addr ) - table_idx_offset;
@@ -1007,10 +1009,6 @@ bool v7_long_set_context( virt_context_t* ctx ) {
   ) {
     return false;
   }
-
-  // invalidate data cache
-  cache_invalidate_save();
-
   // save context
   uint64_t context = ctx->context;
   // add offset for kernel context ( TTBR1 is mapped like when there would be only
@@ -1030,7 +1028,6 @@ bool v7_long_set_context( virt_context_t* ctx ) {
   // extract low and high words
   uint32_t low = ( uint32_t )context;
   uint32_t high = ( uint32_t )( context >> 32 );
-
   // debug output
   #if defined( PRINT_MM_VIRT )
     DEBUG_OUTPUT( "low = %#"PRIx32", high = %#"PRIx32"\r\n", low, high )
@@ -1047,7 +1044,6 @@ bool v7_long_set_context( virt_context_t* ctx ) {
       context % 0x10
     )
   #endif
-
   // user context handling
   if ( VIRT_CONTEXT_TYPE_USER == ctx->type ) {
     // debug output
@@ -1073,11 +1069,10 @@ bool v7_long_set_context( virt_context_t* ctx ) {
     // overwrite global pointer
     virt_current_kernel_context = ctx;
   }
-
   // ensure ttbr write is finished
   barrier_data_sync();
   barrier_instruction_sync();
-
+  // return success
   return true;
 }
 

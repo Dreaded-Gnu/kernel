@@ -393,6 +393,9 @@ void interrupt_handle( const size_t num, const interrupt_type_t type, void* cont
   }
   // bound external handler
   if ( block->external ) {
+    // handle vruntime update necessary since rpc raised might be the one to
+    // switch to
+    timer_handle_vruntime();
     // take first thread
     const uint64_t front_value = list_peek_front_data( block->external->thread_list );
     if ( LIST_INVALID_DATA != front_value ) {

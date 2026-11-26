@@ -36,13 +36,12 @@ int main( [[maybe_unused]] int argc, [[maybe_unused]] char* argv[] ) {
   vfs_wait_for_path( "/dev/manager/device", false );
   // wait for nice daemon
   vfs_wait_for_path( NICE_DEVICE, false );
-  // increase nice level
-  if ( 0 != nice( 19 ) ) {
-    EARLY_STARTUP_PRINT( "Increase of nice level failed with %s\r\n", strerror( errno ) ) ;
-    return EXIT_FAILURE;
-  }
   // add device file
   if ( ! vfs_dev_add_file( "/dev/idle", nullptr, 0, nullptr ) ) {
+    return EXIT_FAILURE;
+  }
+  // increase nice level
+  if ( 0 != nice( 19 ) ) {
     return EXIT_FAILURE;
   }
   // loop and halt

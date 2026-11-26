@@ -205,9 +205,10 @@ void task_process_schedule( [[maybe_unused]] event_origin_t origin, void* contex
   }
   // remove next thread
   task_queue_dequeue_specific( next_thread );
-  // reset current with enqueue
-  /// FIXME: CHECK IF NECESSARY
-  task_thread_reset_current();
+  // reset current with enqueue if different
+  if ( next_thread != running_thread ) {
+    task_thread_reset_current();
+  }
   // debug output
   #if defined( PRINT_PROCESS )
     if ( running_thread != next_thread ) {

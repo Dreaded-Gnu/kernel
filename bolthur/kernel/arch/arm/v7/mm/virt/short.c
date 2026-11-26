@@ -331,6 +331,9 @@ static void unmap_temporary( uintptr_t addr, const size_t size ) {
   #if defined( PRINT_MM_VIRT )
     DEBUG_OUTPUT( "end = %#"PRIxPTR"\r\n", end )
   #endif
+  // invalidate data cache
+  /// FIXME: INVALIDATE ONLY MAPPED AREA
+  cache_invalidate_save();
   // loop and unmap
   while ( addr < end ) {
     const uint32_t table_idx = SD_VIRTUAL_TABLE_INDEX( addr ) - table_idx_offset;
@@ -1034,8 +1037,6 @@ bool v7_short_set_context( virt_context_t* ctx ) {
   ) {
     return false;
   }
-  // invalidate data cache
-  cache_invalidate_save();
   // user context handling
   if ( VIRT_CONTEXT_TYPE_USER == ctx->type ) {
     // debug output

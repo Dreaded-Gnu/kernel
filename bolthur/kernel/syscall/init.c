@@ -84,6 +84,7 @@ bool syscall_init( void ) {
     ! SYSCALL_BIND( SYSCALL_INTERRUPT_ACQUIRE, syscall_interrupt_acquire )
     || ! SYSCALL_BIND( SYSCALL_INTERRUPT_RELEASE, syscall_interrupt_release )
     || ! SYSCALL_BIND( SYSCALL_INTERRUPT_HANDLED, syscall_interrupt_handled )
+    || ! SYSCALL_BIND( SYSCALL_INTERRUPT_MASK, syscall_interrupt_mask )
   ) {
     return false;
   }
