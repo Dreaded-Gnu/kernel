@@ -460,26 +460,22 @@ void interrupt_init( void ) {
   #endif
   // arch related init part
   interrupt_arch_init();
-
   // debug output
   #if defined( PRINT_INTERRUPT )
     DEBUG_OUTPUT( "Calling platform interrupt init\r\n" )
   #endif
   // possible post init
   interrupt_platform_init();
-
   // debug output
   #if defined( PRINT_INTERRUPT )
     DEBUG_OUTPUT( "Calling post interrupt init\r\n" )
   #endif
   // possible post init
   interrupt_post_init();
-
   // debug output
   #if defined( PRINT_INTERRUPT )
     DEBUG_OUTPUT( "Setup interrupt trees\r\n" )
   #endif
-
   // initialize interrupt manager
   interrupt_manager = malloc( sizeof( *interrupt_manager ) );
   // check
@@ -491,49 +487,12 @@ void interrupt_init( void ) {
   assert( interrupt_manager->fast_interrupt );
   interrupt_manager->software_interrupt = avl_create_tree( compare_interrupt_callback, nullptr, nullptr );
   assert( interrupt_manager->software_interrupt );
-
   // debug output
   #if defined( PRINT_INTERRUPT )
     DEBUG_OUTPUT( "Toggle on interrupts\r\n" )
   #endif
   // possible post init
-  interrupt_toggle( INTERRUPT_TOGGLE_ON );
-}
-
-/**
- * @fn void interrupt_toggle(interrupt_toggle_state_t)
- * @brief Toggle interrupt on / off
- * @param state
- */
-void interrupt_toggle( const interrupt_toggle_state_t state ) {
-  // static status flag
-  static bool enabled = false;
-
-  // handle off
-  if ( INTERRUPT_TOGGLE_OFF == state ) {
-    // set flag
-    enabled = false;
-    // disable
-    interrupt_disable();
-  // handle on
-  } else if ( INTERRUPT_TOGGLE_ON == state ) {
-    // set flag
-    enabled = true;
-    // enable
-    interrupt_enable();
-  } else {
-    // toggle flag
-    enabled = !enabled;
-
-    // handle enable
-    if ( enabled ) {
-      // enable
-      interrupt_enable();
-    } else {
-      // disable interrupts
-      interrupt_disable();
-    }
-  }
+  interrupt_enable();
 }
 
 /**

@@ -68,8 +68,8 @@ typedef struct interrupt_block {
 #define INTERRUPT_GET_BLOCK( n ) \
   ( interrupt_block_t* )( ( uint8_t* )n - offsetof( interrupt_block_t, node ) )
 
-void interrupt_toggle( interrupt_toggle_state_t );
-void interrupt_disable( void );
+uint32_t interrupt_disable( void );
+void interrupt_restore( uint32_t );
 void interrupt_enable( void );
 bool interrupt_enabled( void );
 bool interrupt_validate_number( size_t );

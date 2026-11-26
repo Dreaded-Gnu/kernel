@@ -35,6 +35,11 @@ interrupt_disable:
   cpsid iaf
   bx lr
 
+EXPORT( interrupt_restore )
+interrupt_restore:
+  msr cpsr_c, r0
+  bx lr
+
 EXPORT( interrupt_enabled )
 interrupt_enabled:
   push { r1, r2, lr }
