@@ -225,7 +225,7 @@ void rpc_keyboard_key(
   if ( dev->key_field[ 8 ] ) {
     // get first value
     const int32_t val = keyboard_bit_get_value( dev->key_field[ 8 ], 0 );
-    size_t max_key = KEYBOARD_MAX_KEYS > dev->key_field[ 8 ]->count
+    const size_t max_key = KEYBOARD_MAX_KEYS > dev->key_field[ 8 ]->count
       ? dev->key_field[ 8 ]->count : KEYBOARD_MAX_KEYS;
     // handle no error
     if ( val != LIBUSB_HID_USAGE_PAGE_KEYBOARD_ERROR_ROLL_OVER ) {

@@ -389,7 +389,7 @@ int keyboard_set_led( const libusb_keyboard_device_t* dev, const libusb_keyboard
         field->size,
         field->value.u32
       );
-    } else {
+    } else if ( field->value.ptr ) {
       for (size_t j = 0; j < field->count; j++) {
         keyboard_bit_set(
           dev->buffer,
