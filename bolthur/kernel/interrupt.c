@@ -190,6 +190,14 @@ bool interrupt_unregister_handler(
   ) {
     // enable interrupt
     interrupt_unmask_specific( ( int8_t )num );
+  } else if (
+    type == INTERRUPT_FAST
+    && disable
+    && ! block->internal
+    && ! block->external
+    && ! block->post
+  ) {
+    interrupt_unmask_fast( ( int8_t )num );
   }
   return true;
 }
@@ -327,6 +335,8 @@ bool interrupt_register_handler(
   // enable interrupt if set
   if ( type == INTERRUPT_NORMAL && enable ) {
     interrupt_mask_specific( ( int8_t )num );
+  } else if ( type == INTERRUPT_FAST && enable ) {
+    interrupt_mask_fast( ( int8_t )num );
   }
   return true;
 }

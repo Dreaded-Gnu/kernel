@@ -74,6 +74,7 @@ void interrupt_enable( void );
 bool interrupt_enabled( void );
 bool interrupt_validate_number( size_t );
 bool interrupt_validate_number_rpc( size_t );
+bool interrupt_use_fast( size_t );
 void interrupt_init( void );
 void interrupt_arch_init( void );
 void interrupt_post_init( void );
@@ -87,7 +88,9 @@ void* interrupt_get_context( void* );
 
 void interrupt_clear( int8_t );
 void interrupt_mask_specific( int8_t );
+void interrupt_mask_fast( int8_t );
 void interrupt_unmask_specific( int8_t );
+void interrupt_unmask_fast( int8_t );
 void interrupt_disable_after_handling( int8_t );
 
 #endif

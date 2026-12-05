@@ -19,7 +19,6 @@
 
 // system includes
 #include <errno.h>
-#include <assert.h>
 #include <sys/bolthur.h>
 #include <sys/ioctl.h>
 #include <sys/_default_fcntl.h>
@@ -53,23 +52,23 @@ int fd_iomem = -1;
 dwhci_configuration_t configuration;
 
 /**
- * @fn void dwhci_schedule_at_start_of_frame(uint32_t, uint16_t, uint16_t, uint32_t, uint32_t)
+ * @fn void dwhci_schedule_at_start_of_frame(uint16_t, uint16_t, uint32_t, uint32_t, channel_queue_entry_t*)
  * @brief Function to schedule start of a frame
- * @param channel
  * @param arm_uframe
  * @param target_uframe
  * @param characteristic
  * @param split_control
+ * @param entry
  */
 void dwhci_schedule_at_start_of_frame(
-  const uint32_t channel,
   const uint16_t arm_uframe,
   const uint16_t target_uframe,
   const uint32_t characteristic,
-  const uint32_t split_control
+  const uint32_t split_control,
+  channel_queue_entry_t* entry
 ) {
   // get slot
-  start_of_frame_slot_t* slot = &configuration.sof[ channel ];
+  start_of_frame_slot_t* slot = &configuration.sof[ entry->channel ];
   // populate information
   slot->arm_uframe = arm_uframe;
   slot->target_uframe = target_uframe;
@@ -78,6 +77,7 @@ void dwhci_schedule_at_start_of_frame(
     | HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( 1 ));
   slot->split_control = split_control;
   slot->pending = true;
+  slot->entry = entry;
   // enable start of frame interrupt
   dwhci_enable_start_of_frame_interrupt();
 }
@@ -110,7 +110,7 @@ response_t dwhci_prepare_channel(
       usb_pipe->max_size, usb_pipe->speed, usb_pipe->end_point, usb_pipe->device, usb_pipe->type, usb_pipe->direction )
   #endif
   // prepare characteristic
-  uint32_t characteristic = HCD_DWHCI_CHAN_CHARACTER_DEVICE_ADDRESS( usb_pipe->device )
+  const uint32_t characteristic = HCD_DWHCI_CHAN_CHARACTER_DEVICE_ADDRESS( usb_pipe->device )
     | HCD_DWHCI_CHAN_CHARACTER_END_POINT_NUMBER( usb_pipe->end_point )
     | HCD_DWHCI_CHAN_CHARACTER_END_POINT_DIRECTION( usb_pipe->direction )
     | HCD_DWHCI_CHAN_CHARACTER_LOW_SPEED( ( usb_pipe->speed == LIBUSB_SPEED_LOW ? 1 : 0 ) )
@@ -142,11 +142,11 @@ response_t dwhci_prepare_channel(
   entry->packet_size = usb_number_from_packet_size( usb_pipe->max_size );
   // debug output
   #if defined ( DWHCI_ENABLE_DEBUG )
-    EARLY_STARTUP_PRINT( "packet_count = %"PRIu32", buffer_length = %"PRIu32"\r\n",
-      packet_count, buffer_length )
+    EARLY_STARTUP_PRINT( "packet_count = %"PRIu32", buffer_length = %"PRIu32", packet_id = %"PRIu8"\r\n",
+      packet_count, buffer_length, packet_id )
   #endif
   // prepare transfer data
-  uint32_t transfer_data = 0;
+  uint32_t transfer_data;
   if ( ! channel_prepared ) {
     // set transfer size and packet id
     transfer_data = HCD_DWHCI_CHAN_XFER_SIZE_TRANSFER_SIZE( buffer_length )
@@ -162,19 +162,10 @@ response_t dwhci_prepare_channel(
   }
   // set packet count
   transfer_data |= HCD_DWHCI_CHAN_XFER_SIZE_PACKET_COUNT( packet_count );
-  // set odd frame only for polling
-  if ( DWHCI_QUEUE_POLL_STATUS_DATA == entry->status ) {
-    // calculate target frame
-    const uint32_t frame_number = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
-    const uint32_t current_frame = ( frame_number >> 3 ) & 0x7FF;
-    const uint32_t current_uframe = frame_number & 0x7;
-    const uint32_t current_linear_uframe = current_frame * 8 + current_uframe;
-    const uint32_t target_linear_uframe = current_linear_uframe + 1;
-    const uint32_t target_frame = ( target_linear_uframe / 8 ) & 0x7FF;
-    // unset and set odd frame depending on target frame
-    characteristic &= ~HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( 1 );
-    characteristic |= HCD_DWHCI_CHAN_CHARACTER_ODD_FRAME( target_frame & 1 );
-  }
+  // write back data
+  entry->dwhci.characteristic = characteristic;
+  entry->dwhci.split_control = split_control;
+  entry->dwhci.transfer_data = transfer_data;
   // write characteristics
   mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( channel ), characteristic );
   // write split ctrl
@@ -254,7 +245,7 @@ response_t dwhci_free_channel( const uint8_t channel ) {
 }
 
 /**
- * @fn response_t dwhci_queue_add_entry(void*, size_t, dwhci_queue_status_t, channel_queue_entry_t**)
+ * @fn response_t dwhci_queue_add_entry(const void*, size_t, dwhci_queue_status_t, channel_queue_entry_t**)
  * @brief Entry to add to queue
  * @param data data for queue
  * @param size data size
@@ -262,7 +253,7 @@ response_t dwhci_free_channel( const uint8_t channel ) {
  * @param out pointer to pass object out
  * @return
  */
-response_t dwhci_queue_add_entry( void* data, const size_t size, const dwhci_queue_status_t status, channel_queue_entry_t** out ) {
+response_t dwhci_queue_add_entry( const void* data, const size_t size, const dwhci_queue_status_t status, channel_queue_entry_t** out ) {
   // allocate entry
   channel_queue_entry_t* entry = mmap( nullptr, sizeof( *entry ), PROT_READ | PROT_WRITE, MAP_ANONYMOUS, -1, 0 );
   if ( MAP_FAILED == entry ) {
@@ -566,6 +557,8 @@ response_t dwhci_channel_prepare_dma( channel_queue_entry_t* entry ) {
     // return result
     return HCD_RESPONSE_ERROR_IO;
   }
+  // cache dma address
+  entry->dwhci.dma_address = phys + entry->buffer_offset;
   // disable all interrupts in mask
   mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ), 0 );
   // mask all interrupts
@@ -574,25 +567,6 @@ response_t dwhci_channel_prepare_dma( channel_queue_entry_t* entry ) {
   mmio_write( PERIPHERAL_DWHCI_HOST_HOST_CHAN_DMA_ADDR( entry->channel ), phys + entry->buffer_offset );
   // return success
   return HCD_RESPONSE_OK;
-}
-
-/**
- * @fn void wait_for_next_microframe( void )
- * @brief Helper to wait for next microframe
- * @param micro_frames_to_wait
- */
-void dwhci_wait_for_next_microframe( uint32_t micro_frames_to_wait ) {
-  if ( 0 == micro_frames_to_wait ) {
-    return;
-  }
-  uint32_t start_frame = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0x3FFF;
-  uint32_t current_frame;
-  uint32_t elapsed_micro_frames;
-  do {
-    current_frame = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM ) & 0x3FFF;
-    elapsed_micro_frames = ( current_frame - start_frame ) & 0x3FFF;
-    __asm__ __volatile__ ( "nop" ::: "memory" );
-  } while ( elapsed_micro_frames < micro_frames_to_wait );
 }
 
 /**
@@ -607,6 +581,11 @@ response_t dwhci_channel_send_async_start_channel( channel_queue_entry_t* entry 
     EARLY_STARTUP_PRINT( "Starting async channel\r\n" )
     EARLY_STARTUP_PRINT( "channel = %"PRIu8"\r\n", entry->channel )
   #endif
+  // reset a bunch of variables
+  entry->dwhci.previous_current_frame_num = entry->dwhci.current_frame_num =
+    entry->dwhci.start_frame_num = 0;
+  // enable channel interrupt
+  mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT_MASK, mmio_read( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT_MASK ) | 1U << entry->channel );
   // default interrupt mask => complete, halt and error
   uint32_t interrupt_mask = HCD_CHANNEL_INTERRUPT_TRANSFER_COMPLETE
     | HCD_CHANNEL_INTERRUPT_HALT
@@ -617,25 +596,38 @@ response_t dwhci_channel_send_async_start_channel( channel_queue_entry_t* entry 
     interrupt_mask |= HCD_CHANNEL_INTERRUPT_ACKNOWLEDGEMENT
       | HCD_CHANNEL_INTERRUPT_NEGATIVE_ACKNOWLEDGEMENT
       | HCD_CHANNEL_INTERRUPT_NOT_YET;
+    // write int mask
+    mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ), interrupt_mask );
+    // get frame num and uframe
     const uint32_t frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
-    const uint32_t uframe = frame_num & 0x7;
-    // calculate delay
-    const uint32_t delay_frames = 8 - uframe;
+    const uint16_t uframe = frame_num & 0x7;
     // handle delay frames set
-    if ( 2 >= delay_frames ) {
-      /// FIXME: SCHEDULE IN X FRAMES INSTEAD OF DELAYING
-      dwhci_wait_for_next_microframe( delay_frames );
+    if ( PORT_SPEED_HIGH == configuration.host_port_speed && uframe > 4 ) {
+      // calculate regular ssplit
+      const uint16_t start_ssplit = ( frame_num + ( 8 - uframe ) ) & 0x3FFF;
+      const uint16_t arm_uframe = ( start_ssplit - 1 ) & 0x3FFF;
+      #if defined ( DWHCI_ENABLE_DEBUG )
+        EARLY_STARTUP_PRINT( "Delaying channel %"PRIu8" due to split and uframe %"PRIu16" / %"PRIu16", %"PRIu16" / %"PRIu16", %"PRIu16"\r\n",
+          entry->channel, arm_uframe, start_ssplit, arm_uframe & 0x7, start_ssplit & 0x7, uframe );
+      #endif
+      // schedule start of frame
+      dwhci_schedule_at_start_of_frame(
+        arm_uframe,
+        start_ssplit,
+        mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( entry->channel ) )
+           & ~HCD_DWHCI_CHAN_CHARACTER_DISABLE( 1 ),
+        mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_SPLIT_CTRL( entry->channel ) ),
+        entry
+      );
+      // return okay
+      return HCD_RESPONSE_OK;
     }
+  } else {
+    // write int mask
+    mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ), interrupt_mask );
   }
-  // write int mask
-  mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_INT_MASK( entry->channel ), interrupt_mask );
-  // enable channel interrupt
-  mmio_write( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT_MASK, mmio_read( PERIPHERAL_DWHCI_HOST_ALLCHAN_INT_MASK ) | 1U << entry->channel );
   // save start frame number
-  entry->start_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
-  // reset a bunch of variables
-  entry->previous_current_frame_num = entry->first_csplit_frame_num =
-    entry->second_csplit_frame_num = entry->current_frame_num = 0;
+  entry->dwhci.start_frame_num = mmio_read( PERIPHERAL_DWHCI_HOST_FRM_NUM );
   // enable channel
   mmio_write( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( entry->channel ), (
     ( mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( entry->channel ) ) & ~HCD_DWHCI_CHAN_CHARACTER_DISABLE( 1 ) ) |
@@ -938,8 +930,8 @@ response_t dwhci_channel_send_async_ack( channel_queue_entry_t* entry ) {
       // debug output
       #if defined( DWHCI_ENABLE_DEBUG )
         EARLY_STARTUP_PRINT(
-          "entry->transferred = %"PRIu32", entry_data->buffer_length = %zu\r\n",
-          entry->transferred, entry_data->buffer_length );
+          "entry->transferred = %"PRIu32", entry_data->buffer_length = %zu, entry_data->last_transfer = %"PRIu32"\r\n",
+          entry->transferred, entry_data->buffer_length, entry_data->last_transfer );
       #endif
       if ( entry->transferred <= entry_data->buffer_length ) {
         entry_data->last_transfer -= ( entry_data->buffer_length - entry->transferred );
@@ -947,8 +939,8 @@ response_t dwhci_channel_send_async_ack( channel_queue_entry_t* entry ) {
       // debug output
       #if defined( DWHCI_ENABLE_DEBUG )
         EARLY_STARTUP_PRINT(
-          "entry->transferred = %"PRIu32", entry_data->buffer_length = %zu\r\n",
-          entry->transferred, entry_data->buffer_length );
+          "entry->transferred = %"PRIu32", entry_data->buffer_length = %zu, entry_data->last_transfer = %"PRIu32"\r\n",
+          entry->transferred, entry_data->buffer_length, entry_data->last_transfer );
       #endif
       // copy back data
       memcpy( entry_data->buffer, entry->buffer, entry_data->last_transfer );
@@ -1266,7 +1258,7 @@ response_t dwhci_channel_async_continue( channel_queue_entry_t* entry ) {
 }
 
 /**
- * @fn response_t dwhci_channel_send_async(usb_control_message_t*, size_t, const usbd_control_message_t*, size_t);
+ * @fn response_t dwhci_channel_send_async(const usb_control_message_t*, size_t, const usbd_control_message_t*, size_t);
  * @brief Wrapper to perform async channel send
  * @param data data to send
  * @param data_size data size
@@ -1275,7 +1267,7 @@ response_t dwhci_channel_async_continue( channel_queue_entry_t* entry ) {
  * @return
  */
 response_t dwhci_channel_send_async(
-  usb_control_message_t* data,
+  const usb_control_message_t* data,
   const size_t data_size,
   const usbd_control_message_t* message,
   const uint64_t response_info
@@ -1313,7 +1305,7 @@ response_t dwhci_channel_send_async(
   entry->channel_data_state = DWHCI_CHANNEL_STATE_DATA1;
   entry->setup_timeout = data->timeout;
   entry->timer_frequency = _syscall_timer_frequency();
-  entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_INVALID;
+  entry->dwhci.retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_INVALID;
   // try to allocate a channel
   uint8_t channel = 0;
   result = dwhci_allocate_channel( &channel );
@@ -1607,7 +1599,7 @@ response_t dwhci_channel_poll_async_done( channel_queue_entry_t* entry ) {
 }
 
 /**
- * @fn response_t dwhci_channel_poll_async(usb_interrupt_poll_t*, size_t, usbd_interrupt_message_t*, size_t);
+ * @fn response_t dwhci_channel_poll_async(const usb_interrupt_poll_t*, size_t, usbd_interrupt_message_t*, size_t);
  * @brief Wrapper to perform async channel polling
  * @param data data to be used for polling
  * @param data_size data size
@@ -1616,7 +1608,7 @@ response_t dwhci_channel_poll_async_done( channel_queue_entry_t* entry ) {
  * @return
  */
 response_t dwhci_channel_poll_async(
-  usb_interrupt_poll_t* data,
+  const usb_interrupt_poll_t* data,
   const size_t data_size,
   const usbd_interrupt_message_t* message,
   const pid_t origin
@@ -1721,7 +1713,7 @@ response_t dwhci_channel_poll_async(
   entry->poll_timeout = data->timeout;
   entry->timer_frequency = _syscall_timer_frequency();
   entry->poll_state = DWHCI_CHANNEL_STATE_DATA0;
-  entry->retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_INVALID;
+  entry->dwhci.retry_in_micro_frames = DWHCI_MICRO_FRAME_RETRY_INVALID;
   // initialize split phase
   entry->split_phase = LIBUSB_SPEED_HIGH != data->pipe_address.speed ? DWHCI_SPLIT_PHASE_SSPLIT : DWHCI_SPLIT_PHASE_NONE;
   // try to allocate a channel
@@ -2152,6 +2144,10 @@ response_t dwhci_core_flush_rx_fifo( void ) {
  * @brief Enable start of frame interrupt
  */
 void dwhci_enable_start_of_frame_interrupt( void ) {
+  // skip if already activated
+  if ( mmio_read( PERIPHERAL_DWHCI_CORE_INT_MASK ) & HCD_DWHCI_CORE_INT_MASK_SOF_INTR ) {
+    return;
+  }
   // clear possible old start of frame
   mmio_write( PERIPHERAL_DWHCI_CORE_INT_STAT, HCD_DWHCI_CORE_INT_MASK_SOF_INTR );
   // enable start of frame interrupt
@@ -2421,6 +2417,8 @@ response_t dwhci_init( void ) {
     return HCD_RESPONSE_ERROR_MEMORY;
   }
   memset( configuration.sof, 0, configuration.channel.count * sizeof( start_of_frame_slot_t ) );
+  // cache host port speed
+  configuration.host_port_speed = HCD_DWHCI_HOST_PORT_SPEED( mmio_read( PERIPHERAL_DWHCI_HOST_PORT ) );
   // debug output
   #if defined( DWHCI_ENABLE_DEBUG )
     EARLY_STARTUP_PRINT( "configuration.channel.count = %"PRIu32"\r\n", configuration.channel.count )

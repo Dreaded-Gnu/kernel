@@ -20,6 +20,10 @@
 #include <inttypes.h>
 #include "../../rpc.h"
 #include "../../dwhci.h"
+#if defined( DWHCI_ENABLE_DEBUG )
+  #include "../../constants.h"
+  #include "../../mmio.h"
+#endif
 
 /**
  * @fn void rpc_default_timer(size_t, pid_t, uint64_t, uint64_t)
@@ -69,6 +73,11 @@ void rpc_default_timer(
     // debug output
     #if defined( DWHCI_ENABLE_DEBUG )
       EARLY_STARTUP_PRINT( "Timeout reached, status = %d / %d\r\n", entry->status, DWHCI_QUEUE_POLL_STATUS_DATA )
+      EARLY_STARTUP_PRINT( "TIMEOUT: HCINT: %"PRIx32", HCTSIZ: %"PRIx32", HCCHAR: %"PRIx32", GINTSTS: %"PRIx32"\r\n",
+        mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_INT( entry->channel ) ),
+        mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_XFER_SIZE( entry->channel ) ),
+        mmio_read( PERIPHERAL_DWHCI_HOST_CHAN_CHARACTER( entry->channel ) ),
+        mmio_read( PERIPHERAL_DWHCI_CORE_INT_STAT ) );
     #endif
     // switch status and cancel channel
     if ( DWHCI_QUEUE_POLL_STATUS_DATA == entry->status ) {
